@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Донг-калькулятор — снятие наличных МИР во Вьетнаме</title>
+<style>
+  :root{
+    --bg:#0b1220; --card:#121b2e; --card2:#0e1626; --line:#22304d;
+    --text:#e8eefc; --muted:#8ea0c0; --accent:#39d98a; --accent2:#4da3ff;
+    --warn:#ffb454;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    display:flex;justify-content:center;padding:24px 12px}
+  .app{width:100%;max-width:430px}
+  h1{font-size:20px;margin:0 0 2px}
+  .sub{color:var(--muted);font-size:13px;margin:0 0 16px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px;margin-bottom:14px}
+  .rate-line{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+  .rate-val{font-size:22px;font-weight:700;color:var(--accent)}
+  .rate-src{color:var(--muted);font-size:12.5px;margin-top:2px}
+  .row{display:flex;gap:8px;margin-top:10px}
+  input[type=text]{flex:1;background:var(--card2);border:1px solid var(--line);border-radius:10px;color:var(--text);
+    padding:10px 12px;font-size:16px;outline:none;min-width:0;width:100%}
+  input[type=text]:focus{border-color:var(--accent2)}
+  button{background:var(--card2);border:1px solid var(--line);color:var(--text);border-radius:10px;
+    padding:10px 14px;font-size:14px;cursor:pointer;white-space:nowrap}
+  button:hover{border-color:var(--accent2)}
+  .seg{display:flex;background:var(--card2);border:1px solid var(--line);border-radius:11px;padding:3px;gap:3px}
+  .seg button{flex:1;border:none;background:transparent;padding:9px 0;border-radius:8px;font-weight:600}
+  .seg button.active{background:var(--accent2);color:#fff}
+  .lbl{font-size:13px;color:var(--muted);margin:14px 0 6px}
+  .lbl.first{margin-top:0}
+  .amount{font-size:20px}
+  .res{display:grid;gap:7px}
+  .res .rrow{display:flex;justify-content:space-between;gap:10px}
+  .res .k{color:var(--muted)}
+  .res .v{font-variant-numeric:tabular-nums;font-weight:600;text-align:right}
+  .total{border-top:1px dashed var(--line);padding-top:9px;margin-top:3px}
+  .total .v{font-size:19px;color:var(--accent)}
+  .get{background:rgba(57,217,138,.08);border:1px solid rgba(57,217,138,.35);border-radius:10px;padding:10px 12px;margin-top:10px}
+  .get .big{font-size:21px;font-weight:800;color:var(--accent)}
+  .get .hint{font-size:12.5px;color:var(--muted);margin-top:2px}
+  .warn{color:var(--warn);font-size:12.5px;margin-top:8px}
+  .foot{color:var(--muted);font-size:12px;line-height:1.55}
+  .hidden{display:none}
+</style>
+</head>
+<body>
+<div class="app">
+  <h1>💸 Донг-калькулятор</h1>
+  <p class="sub">снятие наличных по карте МИР во Вьетнаме (комиссия 3%, мин. 300 ₽)</p>
+
+  <div class="card">
+    <div class="rate-line">
+      <div>
+        <div class="rate-val" id="rateMain">1 ₽ = … ₫</div>
+        <div class="rate-src" id="rateInv"></div>
+      </div>
+      <button id="btnRefresh">⟳ обновить курс</button>
+    </div>
+    <div class="rate-src" id="rateSource">загрузка…</div>
+    <div class="row">
+      <input type="text" id="rateOverride" inputmode="decimal" autocomplete="off" placeholder="свой курс, ₫ за 1 ₽">
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="seg">
+      <button id="btnRub" class="active">Рубли ₽</button>
+      <button id="btnDong">Донги ₫ (VND)</button>
+    </div>
+    <div class="lbl" id="amountLabel">Сумма в рублях</div>
+    <input type="text" id="amount" class="amount" inputmode="decimal" autocomplete="off" placeholder="например, 15 000">
+    <div id="results" class="hidden">
+      <div class="res" style="margin-top:12px" id="resRows"></div>
+      <div class="res total">
+        <div class="rrow"><span class="k">Итого спишется с карты</span><span class="v" id="totalV"></span></div>
+      </div>
+      <div class="get" id="getBox">
+        <div class="lbl first" style="margin-top:0">Получите в банкомате</div>
+        <div class="big" id="getBig"></div>
+        <div class="hint" id="getHint"></div>
+      </div>
+      <div class="warn" id="note"></div>
+    </div>
+  </div>
+
+  <p class="foot">
+    <b>Как считается.</b> Комиссия за снятие: 3% от суммы, но не менее 300 ₽ — поэтому выгодно
+    снимать за одну операцию от 10 000 ₽. Курс конвертации МИР/НСПК нигде официально не публикуется,
+    поэтому приложение берёт официальный курс ЦБ РФ для вьетнамского донга (по нему МИР обычно и
+    считает конвертацию). Если банк списал другую сумму — введите реальный курс в поле «свой курс»,
+    он сохранится и переоткроется при следующем запуске.
+  </p>
+</div>
+
+<script>
+'use strict';
+const FEE_PCT = 0.03;          // комиссия 3%
+const FEE_MIN = 300;           // минимум, ₽
+const FALLBACK_RATE = 300;     // резервный курс, ₫ за 1 ₽
+const LS_KEY = 'dong-calc-rate';
+
+let mode = 'rub';              // 'rub' | 'dong'
+let rate = FALLBACK_RATE;
+let rateSource = '';
+
+const $ = id => document.getElementById(id);
+const fmt2 = new Intl.NumberFormat('ru-RU', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const fmt0 = new Intl.NumberFormat('ru-RU', {maximumFractionDigits: 0});
+
+// «15 000», «15000,5», «15 000.50» → число
+function parseNum(str){
+  if(!str) return NaN;
+  const n = parseFloat(String(str).replace(/[\s\u00A0\u202F]/g, '').replace(',', '.'));
+  return (isFinite(n) && n > 0) ? n : NaN;
+}
+
+function setRate(v, src, date){
+  rate = v;
+  rateSource = src + (date ? ' · от ' + date : '');
+  $('rateOverride').value = String(Math.round(v * 100) / 100).replace('.', ',');
+  $('rateSource').textContent = rateSource;
+  saveRate();
+  render();
+}
+
+function saveRate(){
+  try{
+    localStorage.setItem(LS_KEY, JSON.stringify({rate, source: rateSource, ts: Date.now()}));
+  }catch(e){ /* приватный режим и т.п. — просто игнорируем */ }
+}
+
+// Курс ЦБ РФ: в справочнике номинал 10 000 донг и его стоимость в рублях,
+// поэтому ₫ за 1 ₽ = Номинал / Value
+async function fetchRate(){
+  try{
+    const r = await fetch('https://www.cbr-xml-daily.ru/daily_json.js', {cache: 'no-store'});
+    if(!r.ok) throw new Error(r.status);
+    const d = await r.json();
+    const v = d.Valute.VND;
+    if(!v || !v.Value) throw new Error('no VND');
+    setRate(v.Nominal / v.Value, 'официальный курс ЦБ РФ', new Date(d.Date).toLocaleDateString('ru-RU'));
+  }catch(e){
+    // ЦБ недоступен — берём последний сохранённый курс, иначе резервные 300
+    let saved = null;
+    try{ saved = JSON.parse(localStorage.getItem(LS_KEY) || 'null'); }catch(_){}
+    if(saved && saved.rate > 1){
+      setRate(saved.rate, 'сохранённый курс (' + saved.source + ')', new Date(saved.ts).toLocaleDateString('ru-RU'));
+    }else{
+      setRate(FALLBACK_RATE, 'резервный курс', '');
+    }
+  }
+}
+
+// комиссия: 3% от суммы в рублях, но не менее 300 ₽ (в копейки округляем вверх — как банки)
+function feeOf(rub){
+  const pct = rub * FEE_PCT;
+  const fee = Math.max(pct, FEE_MIN);
+  return { fee: Math.ceil(fee * 100) / 100, isMin: pct < FEE_MIN };
+}
+
+const rows = arr => arr.map(([k, v]) =>
+  '<div class="rrow"><span class="k">' + k + '</span><span class="v">' + v + '</span></div>').join('');
+
+function render(){
+  $('btnRub').classList.toggle('active', mode === 'rub');
+  $('btnDong').classList.toggle('active', mode === 'dong');
+  $('amountLabel').textContent = mode === 'rub' ? 'Сумма в рублях' : 'Сумма в донгах (VND)';
+  $('amount').placeholder = mode === 'rub' ? 'например, 15 000' : 'например, 4 500 000';
+
+  const r = Math.round(rate * 100) / 100;
+  $('rateMain').textContent = '1 ₽ = ' + fmt0.format(r) + ' ₫';
+  $('rateInv').textContent = fmt2.format(10000 / rate) + ' ₽ за 10 000 ₫';
+
+  const n = parseNum($('amount').value);
+  const box = $('results');
+  if(!n){ box.classList.add('hidden'); $('note').textContent = ''; return; }
+  box.classList.remove('hidden');
+
+  let rub, fee, isMin, lines;
+  if(mode === 'rub'){
+    rub = n;
+    ({fee, isMin} = feeOf(rub));
+    const dong = n * rate;
+    const dong1000 = Math.round(dong / 1000) * 1000;
+    lines = [
+      ['Сумма снятия', fmt0.format(n) + ' ₽'],
+      ['Комиссия банка (3%, мин. 300 ₽)', fmt2.format(fee) + ' ₽'],
+    ];
+    $('totalV').textContent = fmt2.format(n + fee) + ' ₽';
+    $('getBox').classList.remove('hidden');
+    $('getBig').textContent = '≈ ' + fmt0.format(dong) + ' ₫';
+    $('getHint').textContent = 'банкоматы выдают суммы, кратные 1 000 ₫ → ≈ ' + fmt0.format(dong1000) + ' ₫';
+    if(n < 10000) $('note').textContent = 'сумма меньше 10 000 ₽ — комиссия может упереться в минимум 300 ₽';
+    else $('note').textContent = isMin ? '3% от суммы меньше 300 ₽ — удержат минимум 300 ₽' : '';
+  }else{
+    rub = n / rate;
+    ({fee, isMin} = feeOf(rub));
+    lines = [
+      ['Сумма снятия', fmt0.format(n) + ' ₫'],
+      ['В рублях по курсу', fmt2.format(rub) + ' ₽'],
+      ['Комиссия банка (3%, мин. 300 ₽)', fmt2.format(fee) + ' ₽'],
+    ];
+    $('totalV').textContent = fmt2.format(rub + fee) + ' ₽';
+    $('getBox').classList.add('hidden');
+    $('note').textContent = isMin ? '3% от суммы меньше 300 ₽ — удержат минимум 300 ₽' : '';
+  }
+  $('resRows').innerHTML = rows(lines);
+}
+
+$('btnRub').addEventListener('click', () => { mode = 'rub'; render(); });
+$('btnDong').addEventListener('click', () => { mode = 'dong'; render(); });
+$('btnRefresh').addEventListener('click', fetchRate);
+$('amount').addEventListener('input', render);
+$('rateOverride').addEventListener('input', e => {
+  const v = parseNum(e.target.value);
+  if(v && v > 1){
+    rate = v;
+    rateSource = 'курс задан вручную';
+    $('rateSource').textContent = rateSource;
+    saveRate();
+    render();
+  }
+});
+
+fetchRate();
+render();
+</script>
+</body>
+</html>
