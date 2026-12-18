@@ -48,6 +48,9 @@
   .calib{margin-top:10px;border-top:1px dashed var(--line);padding-top:10px}
   .calib .hint{color:var(--muted);font-size:12.5px;margin:6px 0}
   .calib .err{color:var(--warn);font-size:12.5px;margin-top:6px}
+  .stat{flex:1;background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:8px 12px;min-width:0}
+  .stat-l{font-size:11.5px;color:var(--muted);white-space:nowrap}
+  .stat-v{font-size:17px;font-weight:700;font-variant-numeric:tabular-nums;margin-top:2px}
   .foot{color:var(--muted);font-size:12px;line-height:1.55}
   .hidden{display:none}
 </style>
@@ -67,13 +70,17 @@
     </div>
     <div class="rate-src" id="rateSource">загрузка…</div>
     <div class="row">
+      <div class="stat"><div class="stat-l">Коэффициент МИР/ЦБ</div><div class="stat-v" id="coefV">—</div></div>
+      <div class="stat"><div class="stat-l">Прогноз курса МИР</div><div class="stat-v" id="mirV">—</div></div>
+    </div>
+    <div class="row">
       <input type="text" id="rateOverride" inputmode="decimal" autocomplete="off" placeholder="свой курс, ₫ за 1 ₽">
     </div>
     <button class="linkbtn" id="btnCalib">🎯 уточнить курс по факту снятия</button>
     <div class="calib hidden" id="calibBox">
       <div class="hint">После снятия откройте банковское приложение и введите две цифры —
-        калькулятор вычислит фактический курс конвертации МИР и запомнит его.
-        Дальше считает точно под вашу карту.</div>
+        калькулятор вычислит фактический курс МИР, запомнит пару «курс ЦБ → курс МИР»
+        и уточнит коэффициент. С каждым снятием прогноз у банкомата становится точнее.</div>
       <div class="row"><input type="text" id="calibDong" inputmode="decimal" autocomplete="off" placeholder="сняли донгов, ₫"></div>
       <div class="row"><input type="text" id="calibRub" inputmode="decimal" autocomplete="off" placeholder="списалось всего, ₽ (с комиссией)"></div>
       <div class="row"><button id="btnCalibApply" style="flex:1">Запомнить курс</button></div>
@@ -106,9 +113,10 @@
   <p class="foot">
     <b>Как считается.</b> Комиссия за снятие: 3% от суммы, но не менее 300 ₽ — поэтому выгодно
     снимать за одну операцию от 10 000 ₽. Точный курс конвертации МИР/НСПК нигде официально не
-    публикуется, поэтому до первого снятия показывается оценка по курсу ЦБ РФ с вилкой ±3%.
-    После первого снятия откройте «уточнить курс по факту снятия», введите снятые донги и сумму
-    списания — калькулятор вычислит фактический курс вашего банка и дальше будет считать точно.
+    публикуется, поэтому калькулятор учит его сам: по каждой калибровке («уточнить курс по факту
+    снятия») запоминается пара «курс ЦБ → фактический курс МИР» и средний коэффициент между ними.
+    Дальше при каждом открытии свежий курс ЦБ умножается на этот коэффициент — получается прогноз
+    курса МИР, по которому идут расчёты. До первой калибровки расчёт идёт по курсу ЦБ с вилкой ±3%.
   </p>
 </div>
 
@@ -117,12 +125,19 @@
 const FEE_PCT = 0.03;          // комиссия 3%
 const FEE_MIN = 300;           // минимум, ₽
 const FALLBACK_RATE = 300;     // резервный курс, ₫ за 1 ₽
-const LS_KEY = 'dong-calc-rate';
+const LS_CB = 'dong-calc-cb';      // последний полученный курс ЦБ
+const LS_HIST = 'dong-calc-mir-hist'; // история калибровок [{d, cb, mir}]
+const LS_MANUAL = 'dong-calc-manual'; // ручной курс (если задан)
+const HIST_MAX = 10;           // сколько снятий храним
+const COEF_N = 5;              // по скольким последним снятиям считаем коэффициент
 
-let mode = 'rub';              // 'rub' | 'dong'
-let rate = FALLBACK_RATE;
-let rateSource = '';
-let pinned = false;            // курс задан вручную или вычислен по факту — автозагрузку ЦБ не трогаем
+let mode = 'rub';
+let cbRate = null;             // курс ЦБ последней загрузки, ₫ за 1 ₽
+let cbDate = '';
+let hist = [];                 // история калибровок
+let manualRate = null;         // ручной курс — приоритетнее прогноза
+let effRate = FALLBACK_RATE;   // курс, по которому идут расчёты
+let effSource = '';
 
 const $ = id => document.getElementById(id);
 const fmt2 = new Intl.NumberFormat('ru-RU', {minimumFractionDigits: 2, maximumFractionDigits: 2});
@@ -135,55 +150,92 @@ function parseNum(str){
   return (isFinite(n) && n > 0) ? n : NaN;
 }
 
-function setRate(v, src, date, pin){
-  rate = v;
-  pinned = !!pin;
-  rateSource = src + (date ? ' · от ' + date : '');
-  $('rateOverride').value = String(Math.round(v * 100) / 100).replace('.', ',');
-  $('rateSource').textContent = rateSource;
-  saveRate();
-  render();
+function loadState(){
+  try{
+    const c = JSON.parse(localStorage.getItem(LS_CB) || 'null');
+    if(c && c.rate > 1){ cbRate = c.rate; cbDate = c.date || ''; }
+    const h = JSON.parse(localStorage.getItem(LS_HIST) || 'null');
+    if(Array.isArray(h)) hist = h.filter(x => x && x.cb > 1 && x.mir > 1);
+    const m = JSON.parse(localStorage.getItem(LS_MANUAL) || 'null');
+    if(m && m.rate > 1) manualRate = m.rate;
+  }catch(e){ /* приватный режим и т.п. — работаем без истории */ }
 }
 
-function saveRate(){
+function saveState(){
   try{
-    localStorage.setItem(LS_KEY, JSON.stringify({rate, source: rateSource, ts: Date.now(), pinned}));
-  }catch(e){ /* приватный режим и т.п. — просто игнорируем */ }
+    localStorage.setItem(LS_CB, JSON.stringify({rate: cbRate, date: cbDate}));
+    localStorage.setItem(LS_HIST, JSON.stringify(hist));
+    localStorage.setItem(LS_MANUAL, JSON.stringify({rate: manualRate}));
+  }catch(e){ /* игнорируем */ }
+}
+
+// средний коэффициент МИР/ЦБ по последним COEF_N снятиям (свежие весят больше)
+function coefAvg(){
+  const pts = hist.slice(-COEF_N);
+  let s = 0, w = 0;
+  pts.forEach((p, i) => { const k = i + 1; s += (p.mir / p.cb) * k; w += k; });
+  return s / w;
+}
+
+function forecast(){
+  return (cbRate && hist.length) ? cbRate * coefAvg() : null;
+}
+
+// какой курс реально идёт в расчёты: ручной > прогноз МИР > ЦБ > резерв
+function recompute(){
+  const f = forecast();
+  if(manualRate){
+    effRate = manualRate;
+    effSource = 'курс задан вручную';
+  }else if(f){
+    effRate = f;
+    effSource = 'прогноз МИР по ' + hist.length +
+      (hist.length === 1 ? ' снятию' : ' снятиям') + ' (коэф. ' + coefAvg().toFixed(3) + ')';
+  }else if(cbRate){
+    effRate = cbRate;
+    effSource = 'официальный курс ЦБ РФ (нет калибровок — оценка)';
+  }else{
+    effRate = FALLBACK_RATE;
+    effSource = 'резервный курс';
+  }
 }
 
 // Курс ЦБ РФ: в справочнике номинал 10 000 донг и его стоимость в рублях,
-// поэтому ₫ за 1 ₽ = Номинал / Value. force=true — игнорировать закреплённый курс.
-async function fetchRate(force){
-  if(!force && pinned) return;   // закреплённый (ручной/калиброванный) курс важнее ЦБ
+// поэтому ₫ за 1 ₽ = Номинал / Value. ЦБ тянем всегда — он нужен и для отображения,
+// и для прогноза МИР; ручной курс при этом не трогаем.
+async function fetchRate(){
   try{
     const r = await fetch('https://www.cbr-xml-daily.ru/daily_json.js', {cache: 'no-store'});
     if(!r.ok) throw new Error(r.status);
     const d = await r.json();
     const v = d.Valute.VND;
     if(!v || !v.Value) throw new Error('no VND');
-    setRate(v.Nominal / v.Value, 'официальный курс ЦБ РФ', new Date(d.Date).toLocaleDateString('ru-RU'), false);
+    cbRate = v.Nominal / v.Value;
+    cbDate = new Date(d.Date).toLocaleDateString('ru-RU');
+    saveState();
   }catch(e){
-    if(pinned) return;           // ЦБ недоступен, но свой курс уже стоит — не трогаем
-    // ЦБ недоступен — берём последний сохранённый курс, иначе резервные 300
-    let saved = null;
-    try{ saved = JSON.parse(localStorage.getItem(LS_KEY) || 'null'); }catch(_){}
-    if(saved && saved.rate > 1){
-      setRate(saved.rate, 'сохранённый курс (' + saved.source + ')', new Date(saved.ts).toLocaleDateString('ru-RU'), saved.pinned);
-    }else{
-      setRate(FALLBACK_RATE, 'резервный курс', '', false);
-    }
+    // сеть недоступна — cbRate остаётся из сохранённого (loadState) или null → резерв
   }
+  recompute();
+  render();
 }
 
 // Уточнение курса по факту: пользователь вводит снятые донги и полную сумму списания
 // (с комиссией). Восстанавливаем рублёвую базу комиссии:
 //   списание ≥ 10 300 ₽ → база = списание / 1,03 (комиссия 3%)
 //   списание < 10 300 ₽ → база = списание − 300 (минимальная комиссия)
+// Кроме фактического курса МИР запоминаем и курс ЦБ на день снятия —
+// из пары «ЦБ → МИР» растёт коэффициент и точность прогноза.
 function calibrate(){
   const dong = parseNum($('calibDong').value);
   const total = parseNum($('calibRub').value);
   const err = $('calibErr');
   err.classList.add('hidden');
+  if(!cbRate){
+    err.textContent = 'Нет курса ЦБ для сравнения — нажмите «⟳ обновить курс» и попробуйте снова.';
+    err.classList.remove('hidden');
+    return;
+  }
   if(!dong || !total){
     err.textContent = 'Заполните оба поля числами.';
     err.classList.remove('hidden');
@@ -202,7 +254,11 @@ function calibrate(){
     return;
   }
   err.classList.add('hidden');
-  setRate(v, 'мой курс — по факту снятия', new Date().toLocaleDateString('ru-RU'), true);
+  hist.push({d: new Date().toISOString().slice(0, 10), cb: cbRate, mir: v});
+  if(hist.length > HIST_MAX) hist = hist.slice(-HIST_MAX);
+  saveState();
+  recompute();
+  render();
   $('calibBox').classList.add('hidden');
   $('calibDong').value = '';
   $('calibRub').value = '';
@@ -224,17 +280,24 @@ function render(){
   $('amountLabel').textContent = mode === 'rub' ? 'Сумма в рублях' : 'Сумма в донгах (VND)';
   $('amount').placeholder = mode === 'rub' ? 'например, 15 000' : 'например, 4 500 000';
 
-  const r = Math.round(rate * 100) / 100;
-  $('rateMain').textContent = '1 ₽ = ' + fmt0.format(r) + ' ₫';
-  $('rateInv').textContent = fmt2.format(10000 / rate) + ' ₽ за 10 000 ₫';
+  // верхняя строка — всегда курс ЦБ; расчёты идут по эффективному курсу (прогноз/ручной)
+  $('rateMain').textContent = '1 ₽ = ' + (cbRate ? fmt0.format(cbRate) : '…') + ' ₫';
+  $('rateInv').textContent = 'ЦБ РФ' + (cbDate ? ' · от ' + cbDate : '') +
+    (cbRate ? ' · расчёт по курсу ' + fmt0.format(effRate) + ' ₫' : '');
+  $('rateSource').textContent = cbRate ? 'расчёт: ' + effSource : 'курс ЦБ недоступен — ' + effSource;
+
+  // коэффициент и прогноз МИР — только для информации, не редактируются
+  const f = forecast();
+  $('coefV').textContent = hist.length ? coefAvg().toFixed(3).replace('.', ',') : '—';
+  $('mirV').textContent = f ? fmt0.format(Math.round(f * 10) / 10) + ' ₫' : '—';
 
   const n = parseNum($('amount').value);
   const box = $('results');
   if(!n){ box.classList.add('hidden'); $('note').textContent = ''; $('rangeHint').textContent = ''; return; }
   box.classList.remove('hidden');
 
-  // вилка ±3% показывается только пока курс — оценка (ЦБ/резерв); свой точный курс вилки не требует
-  const approx = !pinned;
+  // вилка ±3% нужна только пока считаем по чистому ЦБ (нет ни прогноза, ни ручного курса)
+  const approx = !manualRate && !forecast();
   const rangeText = (rubTotal) => approx
     ? 'реально спишется ≈ ' + fmt2.format(rubTotal * 0.97) + ' – ' + fmt2.format(rubTotal * 1.03) +
       ' ₽ (курс МИР отличается от курса ЦБ на несколько процентов)'
@@ -244,7 +307,7 @@ function render(){
   if(mode === 'rub'){
     rub = n;
     ({fee, isMin} = feeOf(rub));
-    const dong = n * rate;
+    const dong = n * effRate;
     const dong1000 = Math.round(dong / 1000) * 1000;
     lines = [
       ['Сумма снятия', fmt0.format(n) + ' ₽'],
@@ -258,7 +321,7 @@ function render(){
     if(n < 10000) $('note').textContent = 'сумма меньше 10 000 ₽ — комиссия может упереться в минимум 300 ₽';
     else $('note').textContent = isMin ? '3% от суммы меньше 300 ₽ — удержат минимум 300 ₽' : '';
   }else{
-    rub = n / rate;
+    rub = n / effRate;
     ({fee, isMin} = feeOf(rub));
     lines = [
       ['Сумма снятия', fmt0.format(n) + ' ₫'],
@@ -275,31 +338,26 @@ function render(){
 
 $('btnRub').addEventListener('click', () => { mode = 'rub'; render(); });
 $('btnDong').addEventListener('click', () => { mode = 'dong'; render(); });
-$('btnRefresh').addEventListener('click', () => fetchRate(true));
+$('btnRefresh').addEventListener('click', fetchRate);
 $('amount').addEventListener('input', render);
 $('btnCalib').addEventListener('click', () => $('calibBox').classList.toggle('hidden'));
 $('btnCalibApply').addEventListener('click', calibrate);
 $('rateOverride').addEventListener('input', e => {
   const v = parseNum(e.target.value);
   if(v && v > 1){
-    rate = v;
-    pinned = true;
-    rateSource = 'курс задан вручную';
-    $('rateSource').textContent = rateSource;
-    saveRate();
+    manualRate = v;
+    saveState();
+    recompute();
     render();
   }
 });
 
-// закреплённый курс (ручной/калиброванный) восстанавливаем сразу, ЦБ тянем только без него
+// восстанавливаем сохранённое состояние и сразу тянем свежий ЦБ
 (function init(){
-  let saved = null;
-  try{ saved = JSON.parse(localStorage.getItem(LS_KEY) || 'null'); }catch(_){}
-  if(saved && saved.pinned && saved.rate > 1){
-    setRate(saved.rate, saved.source.replace(/ · от .*$/, ''), new Date(saved.ts).toLocaleDateString('ru-RU'), true);
-  }else{
-    fetchRate();
-  }
+  loadState();
+  recompute();
+  render();
+  fetchRate();
 })();
 render();
 </script>
